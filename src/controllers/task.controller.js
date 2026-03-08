@@ -79,11 +79,17 @@ const getTasks = async (req, res, next) => {
 
     // User should see tasks they created or assigned to them or in their teams
     const userTeams = req.user.teams || [];
-    query.$or = [
+    const orConditions = [
       { creator: req.user.id },
       { assignedTo: req.user.id },
-      { team: { $in: userTeams } },
     ];
+    
+    // Only add team condition if user has teams
+    if (userTeams.length > 0) {
+      orConditions.push({ team: { $in: userTeams } });
+    }
+    
+    query.$or = orConditions;
 
     // Apply filters
     if (status) query.status = status;
@@ -134,11 +140,8 @@ const getTasks = async (req, res, next) => {
  */
 const getTask = async (req, res, next) => {
   try {
-    const task = await Task.findById(req.params.id)
-      .populate('creator', 'name email')
-      .populate('assignedTo', 'name email')
-      .populate('team', 'name description')
-      .populate('attachments.uploadedBy', 'name email');
+    // First, get the task without population to check permissions
+    const task = await Task.findById(req.params.id);
 
     if (!task) {
       return res.status(404).json({
@@ -148,11 +151,11 @@ const getTask = async (req, res, next) => {
     }
 
     // Check if user has access to this task
-    const userTeams = req.user.teams.map((t) => t.toString());
+    const userTeams = (req.user.teams || []).map((t) => t.toString());
     const hasAccess =
       task.creator.toString() === req.user.id ||
-      task.assignedTo?.toString() === req.user.id ||
-      (task.team && userTeams.includes(task.team._id.toString()));
+      (task.assignedTo && task.assignedTo.toString() === req.user.id) ||
+      (task.team && userTeams.includes(task.team.toString()));
 
     if (!hasAccess) {
       return res.status(403).json({
@@ -160,6 +163,14 @@ const getTask = async (req, res, next) => {
         message: 'Not authorized to view this task',
       });
     }
+
+    // Now populate the task for response
+    await task.populate([
+      { path: 'creator', select: 'name email' },
+      { path: 'assignedTo', select: 'name email' },
+      { path: 'team', select: 'name description' },
+      { path: 'attachments.uploadedBy', select: 'name email' },
+    ]);
 
     res.status(200).json({
       success: true,
@@ -284,10 +295,10 @@ const uploadAttachment = async (req, res, next) => {
     }
 
     // Check if user has access
-    const userTeams = req.user.teams.map((t) => t.toString());
+    const userTeams = (req.user.teams || []).map((t) => t.toString());
     const hasAccess =
       task.creator.toString() === req.user.id ||
-      task.assignedTo?.toString() === req.user.id ||
+      (task.assignedTo && task.assignedTo.toString() === req.user.id) ||
       (task.team && userTeams.includes(task.team.toString()));
 
     if (!hasAccess) {
